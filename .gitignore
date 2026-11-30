@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Netlify local state & build artifacts
+.netlify/
+
+# Local SQLite database (production uses Netlify Database Postgres)
+data/
+
+# Environment variables & logs
+.env
+.env.*
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
