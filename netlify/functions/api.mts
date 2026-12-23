@@ -3,11 +3,14 @@ import { getDatabase } from '@netlify/database';
 import {
   buildClearSessionCookie,
   buildSessionCookie,
+  createDeleteFiscalYearTicket,
   createSessionToken,
+  DELETE_COOLDOWN_SECONDS,
   generateSessionSecret,
   hashPassword,
   parseCookieHeader,
   SESSION_COOKIE_NAME,
+  verifyDeleteFiscalYearTicket,
   verifyPassword,
   verifySessionToken,
 } from '../../server/auth.ts';
@@ -1032,6 +1035,30 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       );
     }
 
+    const fyDeleteTicketMatch = pathname.match(/^\/api\/fiscal-years\/(\d+)\/delete-ticket$/);
+    if (fyDeleteTicketMatch && method === 'POST') {
+      if (session.role !== 'admin') {
+        return jsonErr('เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่สามารถลบปีงบประมาณได้', 403);
+      }
+      const yearBe = parseInt(fyDeleteTicketMatch[1], 10);
+      const exists = await db.sql`SELECT year_be FROM fiscal_years WHERE year_be = ${yearBe}`;
+      if (exists.length === 0) {
+        return jsonErr(`ไม่พบปีงบประมาณ ${yearBe}`, 404);
+      }
+      const { token, payload } = createDeleteFiscalYearTicket(
+        yearBe,
+        session.uid,
+        sessionSecret,
+        DELETE_COOLDOWN_SECONDS
+      );
+      return Response.json({
+        delete_ticket: token,
+        year_be: yearBe,
+        cooldown_seconds: DELETE_COOLDOWN_SECONDS,
+        unlock_at: payload.unlock_at,
+      });
+    }
+
     const fyIdMatch = pathname.match(/^\/api\/fiscal-years\/(\d+)$/);
     if (fyIdMatch) {
       const yearBe = parseInt(fyIdMatch[1], 10);
@@ -1046,6 +1073,28 @@ export default async (req: Request, _context: Context): Promise<Response> => {
         return Response.json({ fiscal_years: await getFiscalYearSummaries() });
       }
       if (method === 'DELETE') {
+        if (session.role !== 'admin') {
+          return jsonErr('เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่สามารถลบปีงบประมาณได้', 403);
+        }
+        const body = (await req.json().catch(() => ({}))) as { delete_ticket?: string; confirm_phrase?: string };
+        const deleteTicket = String(body.delete_ticket || '').trim();
+        const confirmPhrase = String(body.confirm_phrase || '').trim();
+
+        if (confirmPhrase !== `ลบปีงบประมาณ ${yearBe}`) {
+          return jsonErr(`กรุณาพิมพ์ยืนยัน "ลบปีงบประมาณ ${yearBe}" ให้ถูกต้อง`, 400);
+        }
+
+        const verified = verifyDeleteFiscalYearTicket(deleteTicket, sessionSecret);
+        if (!verified || verified.year_be !== yearBe || verified.uid !== session.uid) {
+          return jsonErr('รหัสยืนยันการลบไม่ถูกต้องหรือหมดอายุ กรุณาเริ่มขั้นตอนยืนยัน 3 รอบใหม่', 400);
+        }
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (nowSec < verified.unlock_at) {
+          const remaining = verified.unlock_at - nowSec;
+          return jsonErr(`กรุณารอคูลดาวน์ให้ครบ 3 นาทีก่อนลบ (เหลืออีก ${remaining} วินาที)`, 400);
+        }
+
         await db.sql`DELETE FROM fiscal_years WHERE year_be = ${yearBe}`;
         return Response.json({ ok: true, fiscal_years: await getFiscalYearSummaries() });
       }

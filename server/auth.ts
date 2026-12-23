@@ -100,6 +100,60 @@ export function buildSessionCookie(token: string, isHttps: boolean): string {
   return attrs.join('; ');
 }
 
+export const DELETE_COOLDOWN_SECONDS = 180; // 3 minutes
+export const DELETE_TICKET_TTL_SECONDS = 15 * 60; // valid for 15 minutes after issue
+
+export interface DeleteFiscalYearTicket {
+  year_be: number;
+  uid: number;
+  issued_at: number; // unix seconds
+  unlock_at: number; // unix seconds (issued_at + 180)
+  exp: number; // unix seconds
+}
+
+export function createDeleteFiscalYearTicket(
+  yearBe: number,
+  uid: number,
+  secret: string,
+  cooldownSeconds = DELETE_COOLDOWN_SECONDS
+): { token: string; payload: DeleteFiscalYearTicket } {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload: DeleteFiscalYearTicket = {
+    year_be: yearBe,
+    uid,
+    issued_at: nowSec,
+    unlock_at: nowSec + cooldownSeconds,
+    exp: nowSec + DELETE_TICKET_TTL_SECONDS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`del_fy:${encoded}`).digest('base64url');
+  return { token: `${encoded}.${sig}`, payload };
+}
+
+export function verifyDeleteFiscalYearTicket(
+  token: string | null | undefined,
+  secret: string
+): DeleteFiscalYearTicket | null {
+  if (!token || !secret) return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const encoded = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  if (!encoded || !sig) return null;
+  try {
+    const expectedSig = crypto.createHmac('sha256', secret).update(`del_fy:${encoded}`).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as DeleteFiscalYearTicket;
+    if (!parsed || typeof parsed.year_be !== 'number' || typeof parsed.unlock_at !== 'number') return null;
+    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function buildClearSessionCookie(isHttps: boolean): string {
   const attrs = [
     `${SESSION_COOKIE_NAME}=`,

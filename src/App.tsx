@@ -82,8 +82,8 @@ export function App() {
           ? selectedYear
           : fyRes.fiscal_years[0]?.year_be ?? 2569);
 
-      if (yearOverride !== undefined && yearOverride !== selectedYear) {
-        setSelectedYear(yearOverride);
+      if (targetYear !== selectedYear) {
+        setSelectedYear(targetYear);
       }
 
       const dash = await api.getDashboard(targetYear);
@@ -513,6 +513,7 @@ export function App() {
           ) : nav === 'fiscal-years' ? (
             <FiscalYearsPage
               fiscalYears={fiscalYears}
+              isAdmin={currentUser.role === 'admin'}
               onSelectYear={(yr) => {
                 setSelectedYear(yr);
                 setNav('dashboard');

@@ -108,9 +108,16 @@ export const api = {
       }
     ),
 
-  deleteFiscalYear: (yearBe: number) =>
+  requestDeleteFiscalYearTicket: (yearBe: number) =>
+    request<{ delete_ticket: string; year_be: number; cooldown_seconds: number; unlock_at: number }>(
+      `/api/fiscal-years/${yearBe}/delete-ticket`,
+      { method: 'POST' }
+    ),
+
+  deleteFiscalYear: (yearBe: number, delete_ticket: string, confirm_phrase: string) =>
     request<{ ok: boolean; fiscal_years: FiscalYearSummary[] }>(`/api/fiscal-years/${yearBe}`, {
       method: 'DELETE',
+      body: JSON.stringify({ delete_ticket, confirm_phrase }),
     }),
 
   getProjects: (params?: { year?: number; search?: string; agency?: string; alert?: string }) => {

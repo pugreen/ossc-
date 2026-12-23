@@ -14,9 +14,11 @@ import {
 import { api } from '../api';
 import type { FiscalYearSummary, Project, RolloverItemPayload } from '../types';
 import { formatBaht, formatFiscalPeriod } from '../utils/format';
+import { DeleteFiscalYearModal } from '../components/DeleteFiscalYearModal';
 
 interface FiscalYearsPageProps {
   fiscalYears: FiscalYearSummary[];
+  isAdmin: boolean;
   onSelectYear: (yearBe: number) => void;
   onChanged: () => void;
   onNotify: (msg: string) => void;
@@ -30,13 +32,15 @@ interface WizardRow extends RolloverItemPayload {
 
 export function FiscalYearsPage({
   fiscalYears,
+  isAdmin,
   onSelectYear,
   onChanged,
   onNotify,
 }: FiscalYearsPageProps) {
-  const maxYear = fiscalYears.length > 0 ? Math.max(...fiscalYears.map((f) => f.year_be)) : 2570;
+  const maxYear = fiscalYears.length > 0 ? Math.max(...fiscalYears.map((f) => f.year_be)) : 2569;
 
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [deleteTargetFy, setDeleteTargetFy] = useState<FiscalYearSummary | null>(null);
   const [targetYear, setTargetYear] = useState(maxYear + 1);
   const [sourceYear, setSourceYear] = useState<string>(String(fiscalYears.find((f) => f.year_be === 2569)?.year_be || maxYear));
   const [yearNotes, setYearNotes] = useState('');
@@ -526,18 +530,31 @@ export function FiscalYearsPage({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSourceYear(String(fy.year_be));
-                    setTargetYear(fy.year_be + 1);
-                    setWizardOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  ยกยอด/ปรับโครงไปปี {fy.year_be + 1}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceYear(String(fy.year_be));
+                      setTargetYear(fy.year_be + 1);
+                      setWizardOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    ยกยอด/ปรับโครงไปปี {fy.year_be + 1}
+                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTargetFy(fy)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 cursor-pointer transition-colors"
+                      title="ลบปีงบประมาณนี้ (ต้องยืนยัน 3 รอบ + คูลดาวน์ 3 นาที)"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      ลบปีงบประมาณ
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => onSelectYear(fy.year_be)}
@@ -551,6 +568,18 @@ export function FiscalYearsPage({
           );
         })}
       </div>
+
+      {/* 3-Round Confirmation + 3-Minute Countdown Delete Modal */}
+      <DeleteFiscalYearModal
+        open={Boolean(deleteTargetFy)}
+        fiscalYear={deleteTargetFy}
+        onClose={() => setDeleteTargetFy(null)}
+        onDeleted={(deletedYearBe) => {
+          setDeleteTargetFy(null);
+          onChanged();
+          onNotify(`ลบปีงบประมาณ พ.ศ. ${deletedYearBe} เรียบร้อยแล้ว`);
+        }}
+      />
     </div>
   );
 }
