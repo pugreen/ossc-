@@ -1,6 +1,17 @@
 import type { Config, Context } from '@netlify/functions';
 import { getDatabase } from '@netlify/database';
 import {
+  buildClearSessionCookie,
+  buildSessionCookie,
+  createSessionToken,
+  generateSessionSecret,
+  hashPassword,
+  parseCookieHeader,
+  SESSION_COOKIE_NAME,
+  verifyPassword,
+  verifySessionToken,
+} from '../../server/auth.ts';
+import {
   exportFiscalYearWorkbook,
   exportSingleProjectWorkbook,
   parseExcelBuffer,
@@ -520,6 +531,22 @@ async function getDisbursementAlerts(effectiveTodayOverride?: string): Promise<D
   };
 }
 
+async function getSessionSecret(): Promise<string> {
+  const envSecret =
+    typeof Netlify !== 'undefined' && Netlify.env?.get ? Netlify.env.get('AUTH_SESSION_SECRET') : undefined;
+  if (envSecret) return envSecret;
+  const db = getDb();
+  const rows = await db.sql<{ value: string }>`SELECT value FROM settings WHERE key = 'auth_session_secret'`;
+  if (rows[0]?.value) return rows[0].value;
+  const fresh = generateSessionSecret();
+  await db.sql`
+    INSERT INTO settings (key, value) VALUES ('auth_session_secret', ${fresh})
+    ON CONFLICT (key) DO NOTHING
+  `;
+  const [again] = await db.sql<{ value: string }>`SELECT value FROM settings WHERE key = 'auth_session_secret'`;
+  return again?.value || fresh;
+}
+
 function jsonErr(message: string, status = 400): Response {
   return Response.json({ error: message }, { status });
 }
@@ -530,6 +557,189 @@ export default async (req: Request, _context: Context): Promise<Response> => {
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
     const method = req.method.toUpperCase();
     const db = getDb();
+    const isHttps = url.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https';
+
+    // ==================== AUTH PUBLIC ROUTES ====================
+    if (pathname === '/api/auth/me' && method === 'GET') {
+      const secret = await getSessionSecret();
+      const token = parseCookieHeader(req.headers.get('cookie'), SESSION_COOKIE_NAME);
+      const sess = verifySessionToken(token, secret);
+      if (!sess) return Response.json({ authenticated: false, user: null });
+      const rows = await db.sql<Record<string, unknown>>`
+        SELECT id, username, display_name, role, created_at FROM staff_users WHERE id = ${sess.uid}
+      `;
+      if (rows.length === 0) return Response.json({ authenticated: false, user: null });
+      const r = rows[0];
+      return Response.json({
+        authenticated: true,
+        user: {
+          id: Number(r.id),
+          username: String(r.username),
+          display_name: String(r.display_name),
+          role: r.role === 'admin' ? 'admin' : 'staff',
+          created_at: toIsoString(r.created_at),
+        },
+      });
+    }
+
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      const body = (await req.json().catch(() => ({}))) as { username?: string; password?: string };
+      const username = String(body.username || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!username || !password) {
+        return jsonErr('กรุณากรอกชื่อผู้ใช้งานและรหัสผ่าน', 400);
+      }
+      const rows = await db.sql<Record<string, unknown>>`
+        SELECT id, username, display_name, role, password_hash, created_at
+        FROM staff_users WHERE LOWER(username) = ${username}
+      `;
+      const u = rows[0];
+      if (!u || !verifyPassword(password, String(u.password_hash || ''))) {
+        return jsonErr('ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง', 401);
+      }
+      const staffUser = {
+        id: Number(u.id),
+        username: String(u.username),
+        display_name: String(u.display_name),
+        role: (u.role === 'admin' ? 'admin' : 'staff') as 'admin' | 'staff',
+        created_at: toIsoString(u.created_at),
+      };
+      const secret = await getSessionSecret();
+      const token = createSessionToken(
+        { uid: staffUser.id, username: staffUser.username, display_name: staffUser.display_name, role: staffUser.role },
+        secret
+      );
+      return new Response(JSON.stringify({ authenticated: true, user: staffUser }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Set-Cookie': buildSessionCookie(token, isHttps),
+        },
+      });
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Set-Cookie': buildClearSessionCookie(isHttps),
+        },
+      });
+    }
+
+    // ==================== REQUIRE STAFF SESSION ====================
+    const sessionSecret = await getSessionSecret();
+    const sessionToken = parseCookieHeader(req.headers.get('cookie'), SESSION_COOKIE_NAME);
+    const session = verifySessionToken(sessionToken, sessionSecret);
+    if (!session) {
+      return jsonErr('กรุณาเข้าสู่ระบบเจ้าหน้าที่ก่อนใช้งาน', 401);
+    }
+
+    // ==================== AUTH PROTECTED STAFF ROUTES ====================
+    if (pathname === '/api/auth/change-password' && method === 'POST') {
+      const body = (await req.json()) as { current_password?: string; new_password?: string };
+      const currentPassword = String(body.current_password || '');
+      const newPassword = String(body.new_password || '');
+      if (!currentPassword || newPassword.length < 6) {
+        return jsonErr('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร', 400);
+      }
+      const rows = await db.sql<{ id: number; password_hash: string }>`
+        SELECT id, password_hash FROM staff_users WHERE id = ${session.uid}
+      `;
+      if (!rows[0] || !verifyPassword(currentPassword, rows[0].password_hash)) {
+        return jsonErr('รหัสผ่านเดิมไม่ถูกต้อง', 400);
+      }
+      await db.sql`
+        UPDATE staff_users SET password_hash = ${hashPassword(newPassword)}, updated_at = NOW() WHERE id = ${session.uid}
+      `;
+      return Response.json({ ok: true });
+    }
+
+    if (pathname === '/api/auth/users') {
+      if (method === 'GET') {
+        const rows = await db.sql<Record<string, unknown>>`
+          SELECT id, username, display_name, role, created_at FROM staff_users ORDER BY id ASC
+        `;
+        return Response.json({
+          users: rows.map((r) => ({
+            id: Number(r.id),
+            username: String(r.username),
+            display_name: String(r.display_name),
+            role: r.role === 'admin' ? 'admin' : 'staff',
+            created_at: toIsoString(r.created_at),
+          })),
+        });
+      }
+      if (method === 'POST') {
+        if (session.role !== 'admin') {
+          return jsonErr('เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่เพิ่มบัญชีเจ้าหน้าที่ได้', 403);
+        }
+        const body = (await req.json()) as { username?: string; display_name?: string; password?: string; role?: string };
+        const username = String(body.username || '').trim().toLowerCase();
+        const displayName = String(body.display_name || '').trim() || username;
+        const password = String(body.password || '');
+        const role = body.role === 'admin' ? 'admin' : 'staff';
+        if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+          return jsonErr('ชื่อผู้ใช้ต้องเป็นตัวอักษรอังกฤษ/ตัวเลข 3-32 ตัวอักษร', 400);
+        }
+        if (password.length < 6) {
+          return jsonErr('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร', 400);
+        }
+        const exists = await db.sql`SELECT id FROM staff_users WHERE LOWER(username) = ${username}`;
+        if (exists.length > 0) {
+          return jsonErr(`มีชื่อผู้ใช้ "${username}" อยู่ในระบบแล้ว`, 409);
+        }
+        await db.sql`
+          INSERT INTO staff_users (username, display_name, role, password_hash)
+          VALUES (${username}, ${displayName}, ${role}, ${hashPassword(password)})
+        `;
+        const rows = await db.sql<Record<string, unknown>>`
+          SELECT id, username, display_name, role, created_at FROM staff_users ORDER BY id ASC
+        `;
+        return Response.json(
+          {
+            users: rows.map((r) => ({
+              id: Number(r.id),
+              username: String(r.username),
+              display_name: String(r.display_name),
+              role: r.role === 'admin' ? 'admin' : 'staff',
+              created_at: toIsoString(r.created_at),
+            })),
+          },
+          { status: 201 }
+        );
+      }
+    }
+
+    const delStaffMatch = pathname.match(/^\/api\/auth\/users\/(\d+)$/);
+    if (delStaffMatch && method === 'DELETE') {
+      if (session.role !== 'admin') {
+        return jsonErr('เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่ลบบัญชีเจ้าหน้าที่ได้', 403);
+      }
+      const targetId = parseInt(delStaffMatch[1], 10);
+      if (targetId === session.uid) {
+        return jsonErr('ไม่สามารถลบบัญชีที่กำลังใช้งานอยู่ได้', 400);
+      }
+      const [target] = await db.sql<{ username: string }>`SELECT username FROM staff_users WHERE id = ${targetId}`;
+      if (!target) return jsonErr('ไม่พบบัญชีเจ้าหน้าที่', 404);
+      if (target.username === 'admin') {
+        return jsonErr('ไม่สามารถลบบัญชี admin หลักได้', 400);
+      }
+      await db.sql`DELETE FROM staff_users WHERE id = ${targetId}`;
+      const rows = await db.sql<Record<string, unknown>>`
+        SELECT id, username, display_name, role, created_at FROM staff_users ORDER BY id ASC
+      `;
+      return Response.json({
+        users: rows.map((r) => ({
+          id: Number(r.id),
+          username: String(r.username),
+          display_name: String(r.display_name),
+          role: r.role === 'admin' ? 'admin' : 'staff',
+          created_at: toIsoString(r.created_at),
+        })),
+      });
+    }
 
     // ==================== SETTINGS ====================
     if (pathname === '/api/settings') {
@@ -1397,7 +1607,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
       const payload = {
         exported_at: new Date().toISOString(),
         version: '1.0',
-        settings: await db.sql`SELECT * FROM settings`,
+        settings: await db.sql`SELECT * FROM settings WHERE key != 'auth_session_secret'`,
         fiscal_years: await db.sql`SELECT * FROM fiscal_years ORDER BY year_be ASC`,
         projects: await db.sql`SELECT * FROM projects ORDER BY id ASC`,
         sub_allocations: await db.sql`SELECT * FROM sub_allocations ORDER BY id ASC`,
@@ -1430,7 +1640,7 @@ export default async (req: Request, _context: Context): Promise<Response> => {
 
         if (Array.isArray(b.settings)) {
           for (const s of b.settings as { key?: string; value?: string }[]) {
-            if (s.key) {
+            if (s.key && s.key !== 'auth_session_secret') {
               await client.query(
                 'INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
                 [String(s.key), String(s.value ?? '')]

@@ -7,10 +7,17 @@ import type {
   Project,
   ProjectDetail,
   RolloverItemPayload,
+  StaffUser,
 } from './types';
+
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn;
+}
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
+    credentials: 'same-origin',
     headers: options?.body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
     ...options,
   });
@@ -22,12 +29,43 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     } catch {
       // ignore json parse error
     }
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
+      unauthorizedHandler?.();
+    }
     throw new Error(msg);
   }
   return res.json() as Promise<T>;
 }
 
 export const api = {
+  getMe: () => request<{ authenticated: boolean; user: StaffUser | null }>('/api/auth/me'),
+
+  login: (username: string, password: string) =>
+    request<{ authenticated: boolean; user: StaffUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ ok: boolean }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+
+  getStaffUsers: () => request<{ users: StaffUser[] }>('/api/auth/users'),
+
+  createStaffUser: (payload: { username: string; display_name: string; password: string; role: 'admin' | 'staff' }) =>
+    request<{ users: StaffUser[] }>('/api/auth/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteStaffUser: (id: number) =>
+    request<{ users: StaffUser[] }>(`/api/auth/users/${id}`, {
+      method: 'DELETE',
+    }),
   getSettings: () => request<{ settings: AppSettings; effective_today: string }>('/api/settings'),
 
   updateSettings: (payload: Partial<AppSettings>) =>

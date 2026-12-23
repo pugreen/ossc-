@@ -5,17 +5,21 @@ import {
   CalendarRange,
   FileSpreadsheet,
   FolderKanban,
+  KeyRound,
   Landmark,
   LayoutDashboard,
+  LogOut,
   Menu,
   X,
   FlaskConical,
 } from 'lucide-react';
-import { api } from './api';
-import type { DashboardData, FiscalYearSummary } from './types';
+import { api, setUnauthorizedHandler } from './api';
+import type { DashboardData, FiscalYearSummary, StaffUser } from './types';
 import { formatThaiDate } from './utils/format';
 import { AlertBanner } from './components/AlertBanner';
+import { LoginPage } from './components/LoginPage';
 import { ProjectFormModal } from './components/ProjectFormModal';
+import { StaffAccountModal } from './components/StaffAccountModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
@@ -27,6 +31,10 @@ import { ExcelPage } from './pages/ExcelPage';
 type NavTab = 'dashboard' | 'projects' | 'alerts' | 'disbursement-alerts' | 'fiscal-years' | 'excel';
 
 export function App() {
+  const [authChecking, setAuthChecking] = useState(true);
+  const [currentUser, setCurrentUser] = useState<StaffUser | null>(null);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+
   const [nav, setNav] = useState<NavTab>('dashboard');
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
   const [fiscalYears, setFiscalYears] = useState<FiscalYearSummary[]>([]);
@@ -45,7 +53,25 @@ export function App() {
     }, 4000);
   }, []);
 
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setCurrentUser(null);
+      setDashboard(null);
+    });
+    api
+      .getMe()
+      .then((res) => {
+        if (res.authenticated && res.user) {
+          setCurrentUser(res.user);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setAuthChecking(false));
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
   const refreshAll = useCallback(async (yearOverride?: number) => {
+    if (!currentUser) return;
     try {
       const fyRes = await api.getFiscalYears();
       setFiscalYears(fyRes.fiscal_years);
@@ -82,11 +108,45 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, [selectedYear, showToast]);
+  }, [currentUser, selectedYear, showToast]);
 
   useEffect(() => {
-    refreshAll();
-  }, [selectedYear]);
+    if (currentUser) {
+      setLoading(true);
+      refreshAll();
+    }
+  }, [currentUser, selectedYear]);
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore
+    }
+    setCurrentUser(null);
+    setDashboard(null);
+    setSelectedProjectId(null);
+    setNav('dashboard');
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#0D3B36] flex items-center justify-center text-teal-100 text-sm">
+        กำลังตรวจสอบสิทธิ์การเข้าใช้งาน...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginPage
+        onLoginSuccess={(user) => {
+          setCurrentUser(user);
+          showToast(`ยินดีต้อนรับ ${user.display_name}`);
+        }}
+      />
+    );
+  }
 
   const handleOpenProject = (id: number) => {
     setSelectedProjectId(id);
@@ -187,21 +247,45 @@ export function App() {
           })}
         </nav>
 
-        {/* Sidebar Footer Date Status */}
-        <div className="px-4 py-3.5 border-t border-white/10 text-[11px] text-teal-200/80 space-y-1">
-          <div>
-            วันที่ระบบ:{' '}
-            <span className="text-white font-semibold">
-              {dashboard ? formatThaiDate(dashboard.effective_today) : '...'}
-            </span>
-          </div>
-          {dashboard?.settings.simulated_date ? (
-            <div className="inline-flex items-center gap-1 rounded-md bg-amber-400/20 px-2 py-0.5 text-amber-200 font-semibold">
-              <FlaskConical className="w-3 h-3" /> กำลังจำลองวันที่
+        {/* Sidebar Footer Date & Staff Status */}
+        <div className="px-4 py-3.5 border-t border-white/10 text-[11px] text-teal-200/80 space-y-2.5">
+          <div className="space-y-1">
+            <div>
+              วันที่ระบบ:{' '}
+              <span className="text-white font-semibold">
+                {dashboard ? formatThaiDate(dashboard.effective_today) : '...'}
+              </span>
             </div>
-          ) : (
-            <div>แจ้งเตือนก่อนปิดงบล่วงหน้า {dashboard?.settings.alert_days_before_close ?? 30} วันทุกปี</div>
-          )}
+            {dashboard?.settings.simulated_date ? (
+              <div className="inline-flex items-center gap-1 rounded-md bg-amber-400/20 px-2 py-0.5 text-amber-200 font-semibold">
+                <FlaskConical className="w-3 h-3" /> กำลังจำลองวันที่
+              </div>
+            ) : (
+              <div>แจ้งเตือนก่อนปิดงบล่วงหน้า {dashboard?.settings.alert_days_before_close ?? 30} วันทุกปี</div>
+            )}
+          </div>
+
+          <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              className="text-left min-w-0 hover:text-white transition-colors cursor-pointer"
+              title="จัดการบัญชีเจ้าหน้าที่และรหัสผ่าน"
+            >
+              <div className="text-white font-semibold truncate">{currentUser.display_name}</div>
+              <div className="text-[10px] text-teal-200/75 flex items-center gap-1">
+                <KeyRound className="w-2.5 h-2.5" /> @{currentUser.username}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="ออกจากระบบ"
+              className="rounded-lg p-1.5 bg-white/10 text-teal-100 hover:bg-rose-500/80 hover:text-white transition-colors cursor-pointer shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -348,6 +432,26 @@ export function App() {
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              title="จัดการบัญชีเจ้าหน้าที่ / เปลี่ยนรหัสผ่าน"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-teal-700" />
+              <span>{currentUser.username}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition-colors cursor-pointer"
+              title="ออกจากระบบ"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">ออก</span>
+            </button>
           </div>
         </header>
 
@@ -433,6 +537,14 @@ export function App() {
         onClose={() => setCreateProjectOpen(false)}
         defaultFiscalYearBe={selectedYear}
         onSave={handleCreateProject}
+      />
+
+      {/* Staff Account / Change Password Modal */}
+      <StaffAccountModal
+        open={accountModalOpen}
+        onClose={() => setAccountModalOpen(false)}
+        currentUser={currentUser}
+        onNotify={showToast}
       />
 
       {/* Toast Notification */}

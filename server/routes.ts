@@ -1,6 +1,17 @@
 import express from 'express';
 import multer from 'multer';
-import { db, fiscalYearDates, getEffectiveToday, getSettings, round2 } from './db.ts';
+import { db, fiscalYearDates, getEffectiveToday, getSessionSecret, getSettings, round2 } from './db.ts';
+import {
+  buildClearSessionCookie,
+  buildSessionCookie,
+  createSessionToken,
+  hashPassword,
+  parseCookieHeader,
+  SESSION_COOKIE_NAME,
+  type SessionPayload,
+  verifyPassword,
+  verifySessionToken,
+} from './auth.ts';
 import {
   exportFiscalYearWorkbook,
   exportSingleProjectWorkbook,
@@ -447,6 +458,167 @@ function getFiscalYearSummaries(): FiscalYearSummary[] {
     };
   });
 }
+
+// ======================== AUTH ROUTES & MIDDLEWARE ========================
+
+function getRequestSession(req: express.Request): SessionPayload | null {
+  const token = parseCookieHeader(req.headers.cookie, SESSION_COOKIE_NAME);
+  return verifySessionToken(token, getSessionSecret());
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  return req.secure || req.headers['x-forwarded-proto'] === 'https';
+}
+
+router.get('/auth/me', (req, res) => {
+  const sess = getRequestSession(req);
+  if (!sess) {
+    return res.json({ authenticated: false, user: null });
+  }
+  const row = db
+    .prepare('SELECT id, username, display_name, role, created_at FROM staff_users WHERE id = ?')
+    .get(sess.uid) as Record<string, unknown> | undefined;
+  if (!row) {
+    return res.json({ authenticated: false, user: null });
+  }
+  return res.json({
+    authenticated: true,
+    user: {
+      id: Number(row.id),
+      username: String(row.username),
+      display_name: String(row.display_name),
+      role: row.role === 'admin' ? 'admin' : 'staff',
+      created_at: String(row.created_at),
+    },
+  });
+});
+
+router.post('/auth/login', (req, res) => {
+  const username = String(req.body?.username || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  if (!username || !password) {
+    return res.status(400).json({ error: 'กรุณากรอกชื่อผู้ใช้งานและรหัสผ่าน' });
+  }
+  const user = db
+    .prepare('SELECT id, username, display_name, role, password_hash, created_at FROM staff_users WHERE lower(username) = ?')
+    .get(username) as Record<string, unknown> | undefined;
+
+  if (!user || !verifyPassword(password, String(user.password_hash || ''))) {
+    return res.status(401).json({ error: 'ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง' });
+  }
+
+  const staffUser = {
+    id: Number(user.id),
+    username: String(user.username),
+    display_name: String(user.display_name),
+    role: (user.role === 'admin' ? 'admin' : 'staff') as 'admin' | 'staff',
+    created_at: String(user.created_at),
+  };
+
+  const token = createSessionToken(
+    { uid: staffUser.id, username: staffUser.username, display_name: staffUser.display_name, role: staffUser.role },
+    getSessionSecret()
+  );
+  res.setHeader('Set-Cookie', buildSessionCookie(token, isHttpsRequest(req)));
+  return res.json({ authenticated: true, user: staffUser });
+});
+
+router.post('/auth/logout', (req, res) => {
+  res.setHeader('Set-Cookie', buildClearSessionCookie(isHttpsRequest(req)));
+  return res.json({ ok: true });
+});
+
+// Require valid staff session for all other /api/* routes
+router.use((req, res, next) => {
+  const sess = getRequestSession(req);
+  if (!sess) {
+    return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบเจ้าหน้าที่ก่อนใช้งาน' });
+  }
+  res.locals.session = sess;
+  next();
+});
+
+router.post('/auth/change-password', (req, res) => {
+  const sess = res.locals.session as SessionPayload;
+  const currentPassword = String(req.body?.current_password || '');
+  const newPassword = String(req.body?.new_password || '');
+  if (!currentPassword || newPassword.length < 6) {
+    return res.status(400).json({ error: 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร' });
+  }
+  const user = db
+    .prepare('SELECT id, password_hash FROM staff_users WHERE id = ?')
+    .get(sess.uid) as { id: number; password_hash: string } | undefined;
+  if (!user || !verifyPassword(currentPassword, user.password_hash)) {
+    return res.status(400).json({ error: 'รหัสผ่านเดิมไม่ถูกต้อง' });
+  }
+  db.prepare('UPDATE staff_users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
+    hashPassword(newPassword),
+    new Date().toISOString(),
+    user.id
+  );
+  return res.json({ ok: true });
+});
+
+router.get('/auth/users', (_req, res) => {
+  const users = db
+    .prepare('SELECT id, username, display_name, role, created_at FROM staff_users ORDER BY id ASC')
+    .all();
+  return res.json({ users });
+});
+
+router.post('/auth/users', (req, res) => {
+  const sess = res.locals.session as SessionPayload;
+  if (sess.role !== 'admin') {
+    return res.status(403).json({ error: 'เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่เพิ่มบัญชีเจ้าหน้าที่ได้' });
+  }
+  const username = String(req.body?.username || '').trim().toLowerCase();
+  const displayName = String(req.body?.display_name || '').trim() || username;
+  const password = String(req.body?.password || '');
+  const role = req.body?.role === 'admin' ? 'admin' : 'staff';
+
+  if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+    return res.status(400).json({ error: 'ชื่อผู้ใช้ต้องเป็นตัวอักษรอังกฤษ/ตัวเลข 3-32 ตัวอักษร' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร' });
+  }
+  const exists = db.prepare('SELECT id FROM staff_users WHERE lower(username) = ?').get(username);
+  if (exists) {
+    return res.status(409).json({ error: `มีชื่อผู้ใช้ "${username}" อยู่ในระบบแล้ว` });
+  }
+  const now = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO staff_users (username, display_name, role, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(username, displayName, role, hashPassword(password), now, now);
+
+  const users = db
+    .prepare('SELECT id, username, display_name, role, created_at FROM staff_users ORDER BY id ASC')
+    .all();
+  return res.status(201).json({ users });
+});
+
+router.delete('/auth/users/:id', (req, res) => {
+  const sess = res.locals.session as SessionPayload;
+  if (sess.role !== 'admin') {
+    return res.status(403).json({ error: 'เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่ลบบัญชีเจ้าหน้าที่ได้' });
+  }
+  const targetId = parseInt(req.params.id, 10);
+  if (targetId === sess.uid) {
+    return res.status(400).json({ error: 'ไม่สามารถลบบัญชีที่กำลังใช้งานอยู่ได้' });
+  }
+  const target = db.prepare('SELECT username FROM staff_users WHERE id = ?').get(targetId) as
+    | { username: string }
+    | undefined;
+  if (!target) return res.status(404).json({ error: 'ไม่พบบัญชีเจ้าหน้าที่' });
+  if (target.username === 'admin') {
+    return res.status(400).json({ error: 'ไม่สามารถลบบัญชี admin หลักได้' });
+  }
+  db.prepare('DELETE FROM staff_users WHERE id = ?').run(targetId);
+  const users = db
+    .prepare('SELECT id, username, display_name, role, created_at FROM staff_users ORDER BY id ASC')
+    .all();
+  return res.json({ users });
+});
 
 // ======================== ROUTES ========================
 
@@ -1367,7 +1539,7 @@ router.get('/backup/export', (_req, res) => {
   const payload = {
     exported_at: new Date().toISOString(),
     version: '1.0',
-    settings: db.prepare('SELECT * FROM settings').all(),
+    settings: db.prepare("SELECT * FROM settings WHERE key != 'auth_session_secret'").all(),
     fiscal_years: db.prepare('SELECT * FROM fiscal_years ORDER BY year_be ASC').all(),
     projects: db.prepare('SELECT * FROM projects ORDER BY id ASC').all(),
     sub_allocations: db.prepare('SELECT * FROM sub_allocations ORDER BY id ASC').all(),
@@ -1391,7 +1563,7 @@ router.post('/backup/restore', (req, res) => {
     if (Array.isArray(b.settings)) {
       const upSet = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
       for (const s of b.settings) {
-        if (s.key) upSet.run(String(s.key), String(s.value ?? ''));
+        if (s.key && s.key !== 'auth_session_secret') upSet.run(String(s.key), String(s.value ?? ''));
       }
     }
 

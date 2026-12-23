@@ -773,96 +773,6 @@ const SEED_PROJECTS: SeedProject[] = [
       },
     ],
   },
-
-  // ======================== ปีงบประมาณ 2570 (1 ต.ค. 2569 - 30 ก.ย. 2570) ========================
-  {
-    fiscal_year_be: 2570,
-    code: 'FDA-70-01',
-    name: 'แผนพัฒนาสถานที่ผลิต กลุ่มผู้ผลิตชุมชน กลุ่ม OTOP และกลุ่มวิสาหกิจชุมชน จ.นนทบุรี',
-    plan_group: 'แผนงานคบส.จังหวัดนนทบุรี ปี 2570',
-    agency: 'สำนักงานคณะกรรมการอาหารและยา',
-    fund_source: 'เงินรายได้ ตาม คำสั่ง คสช.ที่ 77/2559',
-    deduction_mode: 'ค่อยๆ ตัดงบไป',
-    planned_budget: 28000,
-    allocated_budget: 28000,
-    allocation_status: 'allocated',
-    installment1_amount: 28000,
-    is_recurring: true,
-    notes: 'ค่อยๆ ตัดงบไป',
-    transactions: [
-      {
-        description: 'ค่าวิเคราะห์ ลอดช่อง',
-        committed_amount: 5900,
-        disbursement_doc: 'นบ 0033.06/7627 ลงวันที่ 9 พย 2569',
-        tx_date: '2026-11-09',
-        month_label: 'พ.ย. 69',
-        disbursed_amount: 5900,
-        status: 'disbursed',
-      },
-    ],
-  },
-  {
-    fiscal_year_be: 2570,
-    code: 'FDA-70-02',
-    name: 'ค่าเบี้ยเลี้ยงงาน Pre-Post / ร้องเรียน และค่าตรวจวิเคราะห์ (คบส. จ.นนทบุรี)',
-    plan_group: 'แผนงานคบส.จังหวัดนนทบุรี ปี 2570',
-    agency: 'สำนักงานคณะกรรมการอาหารและยา',
-    fund_source: 'เงินรายได้ ตาม คำสั่ง คสช.ที่ 77/2559',
-    deduction_mode: 'ตัดที่แผน',
-    planned_budget: 426200,
-    allocated_budget: 426200,
-    allocation_status: 'allocated',
-    installment1_amount: 426200,
-    is_recurring: true,
-    notes: 'งบ อย. (ตัดที่แผน)',
-    transactions: [
-      {
-        description: 'ค่าเบี้ยเลี้ยง Pre อนุญาต ในเวลา (พ.ย. 69)',
-        committed_amount: 6120,
-        disbursement_doc: 'นบ 0033.06/4963 ลงวันที่ 14 พย 2569',
-        tx_date: '2026-11-14',
-        month_label: 'พ.ย. 69',
-        disbursed_amount: 6120,
-        status: 'disbursed',
-      },
-      {
-        description: 'ค่าเบี้ยเลี้ยง ร้องเรียน ในเวลา (ต.ค. 69)',
-        committed_amount: 5520,
-        disbursement_doc: 'นบ 0033.06/7785 ลงวันที่ 16 พย 2569',
-        tx_date: '2026-11-16',
-        month_label: 'พ.ย. 69',
-        disbursed_amount: 5520,
-        status: 'disbursed',
-      },
-      {
-        description: 'ค่าเบี้ยเลี้ยง Post สพ ในเวลา (พ.ย. 69)',
-        committed_amount: 4200,
-        disbursement_doc: 'นบ 0033.06/7816 ลงวันที่ 18 พย 2569',
-        tx_date: '2026-11-18',
-        month_label: 'พ.ย. 69',
-        disbursed_amount: 4200,
-        status: 'disbursed',
-      },
-      {
-        description: 'ค่าเบี้ยเลี้ยง Post วอ ในเวลา (พ.ย. 69)',
-        committed_amount: 960,
-        disbursement_doc: 'นบ 0033.06/7847 ลงวันที่ 20 พย 2569',
-        tx_date: '2026-11-20',
-        month_label: 'พ.ย. 69',
-        disbursed_amount: 960,
-        status: 'disbursed',
-      },
-      {
-        description: 'ค่าวิเคราะห์ น้ำ ร้องเรียน (พ.ย. 69)',
-        committed_amount: 4500,
-        disbursement_doc: 'นบ 0033.06/7836 ลงวันที่ 23 พย 2569',
-        tx_date: '2026-11-23',
-        month_label: 'พ.ย. 69',
-        disbursed_amount: 4500,
-        status: 'disbursed',
-      },
-    ],
-  },
 ];
 
 export function seedDatabaseIfEmpty(): void {
@@ -876,16 +786,14 @@ export function seedDatabaseIfEmpty(): void {
     VALUES (?, ?, ?, ?, ?, ?)
   `);
 
-  for (const yearBe of [2569, 2570]) {
+  for (const yearBe of [2569]) {
     const { startDate, endDate } = fiscalYearDates(yearBe);
     insertFy.run(
       yearBe,
       startDate,
       endDate,
       'active',
-      yearBe === 2569
-        ? 'นำเข้าข้อมูลตั้งต้นจากไฟล์ Excel บัญชีคุมยอดงบประมาณ ปี 2569 (15 โครงการ)'
-        : 'ปีงบประมาณปัจจุบัน — นำเข้าข้อมูลตั้งต้นจากไฟล์ Excel ปี 2570 (2 โครงการ)',
+      'นำเข้าข้อมูลตั้งต้นจากไฟล์ Excel บัญชีคุมยอดงบประมาณ ปี 2569 (15 โครงการ)',
       now
     );
   }

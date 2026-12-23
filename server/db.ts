@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_ADMIN_HASH, generateSessionSecret } from './auth.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
@@ -118,6 +119,16 @@ export function initSchema(): void {
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS staff_users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'staff',
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_projects_fy ON projects(fiscal_year_be);
     CREATE INDEX IF NOT EXISTS idx_tx_project ON transactions(project_id);
     CREATE INDEX IF NOT EXISTS idx_sub_project ON sub_allocations(project_id);
@@ -147,12 +158,30 @@ export function initSchema(): void {
     ['organization_name', 'สำนักงานสาธารณสุขจังหวัดนนทบุรี (กลุ่มงานคุ้มครองผู้บริโภคฯ)'],
     ['browser_notifications', 'true'],
     ['simulated_date', ''],
+    ['auth_session_secret', generateSessionSecret()],
   ];
 
   const stmt = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of defaults) {
     stmt.run(k, v);
   }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO staff_users (username, display_name, role, password_hash, created_at, updated_at)
+     VALUES ('admin', 'ผู้ดูแลระบบ (เจ้าหน้าที่ คบส.)', 'admin', ?, ?, ?)`
+  ).run(DEFAULT_ADMIN_HASH, now, now);
+}
+
+export function getSessionSecret(): string {
+  if (process.env.AUTH_SESSION_SECRET) return process.env.AUTH_SESSION_SECRET;
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'auth_session_secret'").get() as
+    | { value: string }
+    | undefined;
+  if (row?.value) return row.value;
+  const fresh = generateSessionSecret();
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('auth_session_secret', ?)").run(fresh);
+  return fresh;
 }
 
 export function getSettings() {

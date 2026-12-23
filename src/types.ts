@@ -1,3 +1,11 @@
+export interface StaffUser {
+  id: number;
+  username: string;
+  display_name: string;
+  role: 'admin' | 'staff';
+  created_at?: string;
+}
+
 export interface AppSettings {
   alert_days_before_close: number;
   organization_name: string;
