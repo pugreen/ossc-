@@ -48,6 +48,8 @@ export interface Transaction {
   approval_doc: string;
   description: string;
   committed_amount: number;
+  is_unknown_amount: boolean;
+  commitment_date: string;
   disbursement_doc: string;
   tx_date: string;
   month_label: string;
@@ -60,6 +62,43 @@ export interface Transaction {
   running_disbursed?: number;
   running_remaining?: number;
   sub_running_remaining?: number | null;
+}
+
+export type DisbursementAlertLevel = 'overdue' | 'urgent' | 'warning' | 'tracking';
+
+export interface DisbursementAlertItem {
+  transaction_id: number;
+  project_id: number;
+  fiscal_year_be: number;
+  project_code: string;
+  project_name: string;
+  agency: string;
+  sub_allocation_name: string | null;
+  approval_doc: string;
+  description: string;
+  committed_amount: number;
+  disbursed_amount: number;
+  pending_amount: number;
+  is_unknown_amount: boolean;
+  commitment_date: string;
+  due_date: string;
+  days_elapsed: number;
+  days_remaining: number;
+  alert_level: DisbursementAlertLevel;
+  alert_message: string;
+  notes: string;
+}
+
+export interface DisbursementAlertsSummary {
+  effective_today: string;
+  window_days: number;
+  items: DisbursementAlertItem[];
+  overdue_count: number;
+  urgent_count: number;
+  warning_count: number;
+  tracking_count: number;
+  unknown_amount_count: number;
+  total_pending_amount: number;
 }
 
 export interface RevisionLog {
@@ -160,6 +199,7 @@ export interface DashboardData {
     total_active_alerts: number;
     at_risk_budget: number;
   };
+  disbursement_alerts: DisbursementAlertsSummary;
 }
 
 export interface RolloverItemPayload {

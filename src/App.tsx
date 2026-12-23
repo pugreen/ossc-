@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Banknote,
   BellRing,
   CalendarRange,
   FileSpreadsheet,
@@ -19,10 +20,11 @@ import { DashboardPage } from './pages/DashboardPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { AlertsPage } from './pages/AlertsPage';
+import { DisbursementAlertsPage } from './pages/DisbursementAlertsPage';
 import { FiscalYearsPage } from './pages/FiscalYearsPage';
 import { ExcelPage } from './pages/ExcelPage';
 
-type NavTab = 'dashboard' | 'projects' | 'alerts' | 'fiscal-years' | 'excel';
+type NavTab = 'dashboard' | 'projects' | 'alerts' | 'disbursement-alerts' | 'fiscal-years' | 'excel';
 
 export function App() {
   const [nav, setNav] = useState<NavTab>('dashboard');
@@ -101,10 +103,14 @@ export function App() {
   };
 
   const alertBadgeCount = dashboard?.all_alerts.total_active_alerts ?? 0;
+  const disbursementCount = dashboard?.disbursement_alerts?.items.length ?? 0;
+  const disbursementUrgent =
+    (dashboard?.disbursement_alerts?.overdue_count ?? 0) + (dashboard?.disbursement_alerts?.urgent_count ?? 0);
 
   const navItems: { key: NavTab; label: string; icon: typeof LayoutDashboard; badge?: number }[] = [
     { key: 'dashboard', label: 'ภาพรวมงบประมาณ', icon: LayoutDashboard },
     { key: 'projects', label: 'บัญชีคุมยอดโครงการ', icon: FolderKanban },
+    { key: 'disbursement-alerts', label: 'แจ้งเตือนการเบิกเงิน', icon: Banknote, badge: disbursementCount },
     { key: 'alerts', label: 'แจ้งเตือนปิดโครงการ', icon: BellRing, badge: alertBadgeCount },
     { key: 'fiscal-years', label: 'จัดการปีงบฯ / ปรับโครง', icon: CalendarRange },
     { key: 'excel', label: 'นำเข้า / ส่งออก Excel', icon: FileSpreadsheet },
@@ -286,13 +292,52 @@ export function App() {
             <button
               type="button"
               onClick={() => {
+                setNav('disbursement-alerts');
+                setSelectedProjectId(null);
+              }}
+              className={`relative inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                nav === 'disbursement-alerts'
+                  ? 'border-teal-600 bg-teal-50 text-teal-900'
+                  : disbursementUrgent > 0
+                    ? 'border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100'
+                    : disbursementCount > 0
+                      ? 'border-teal-200 bg-teal-50/70 text-teal-900 hover:bg-teal-100'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Banknote
+                className={`w-4 h-4 ${
+                  disbursementUrgent > 0
+                    ? 'text-rose-600'
+                    : disbursementCount > 0
+                      ? 'text-teal-700'
+                      : 'text-slate-400'
+                }`}
+              />
+              <span>แจ้งเตือนการเบิกเงิน</span>
+              {disbursementCount > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold text-white tabular-nums ${
+                    disbursementUrgent > 0 ? 'bg-rose-600' : 'bg-teal-700'
+                  }`}
+                >
+                  {disbursementCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 setNav('alerts');
                 setSelectedProjectId(null);
               }}
               className={`relative inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                alertBadgeCount > 0
-                  ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                nav === 'alerts'
+                  ? 'border-amber-500 bg-amber-100 text-amber-950'
+                  : alertBadgeCount > 0
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
               }`}
             >
               <BellRing className={`w-4 h-4 ${alertBadgeCount > 0 ? 'text-amber-600' : 'text-slate-400'}`} />
@@ -308,8 +353,8 @@ export function App() {
 
         {/* Page Container */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
-          {/* Global Sticky 1-Month Closing Alert Banner (shown outside alerts page) */}
-          {dashboard && nav !== 'alerts' && (
+          {/* Global Sticky 1-Month Closing Alert Banner (shown outside alert pages) */}
+          {dashboard && nav !== 'alerts' && nav !== 'disbursement-alerts' && (
             <AlertBanner
               overdue={dashboard.all_alerts.overdue}
               warning1m={dashboard.all_alerts.warning_1m}
@@ -339,6 +384,7 @@ export function App() {
               onCreateProject={() => setCreateProjectOpen(true)}
               onGoToProjects={() => setNav('projects')}
               onGoToAlerts={() => setNav('alerts')}
+              onGoToDisbursementAlerts={() => setNav('disbursement-alerts')}
               onGoToFiscalYears={() => setNav('fiscal-years')}
             />
           ) : nav === 'projects' && dashboard ? (
@@ -347,6 +393,12 @@ export function App() {
               projects={dashboard.projects}
               onSelectProject={handleOpenProject}
               onCreateProject={() => setCreateProjectOpen(true)}
+            />
+          ) : nav === 'disbursement-alerts' ? (
+            <DisbursementAlertsPage
+              onSelectProject={handleOpenProject}
+              onChanged={() => refreshAll()}
+              onNotify={showToast}
             />
           ) : nav === 'alerts' ? (
             <AlertsPage

@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   DashboardData,
+  DisbursementAlertsSummary,
   ExcelImportPreviewProject,
   FiscalYearSummary,
   Project,
@@ -37,6 +38,8 @@ export const api = {
 
   getDashboard: (year?: number) =>
     request<DashboardData>(year ? `/api/dashboard?year=${year}` : '/api/dashboard'),
+
+  getDisbursementAlerts: () => request<DisbursementAlertsSummary>('/api/disbursement-alerts'),
 
   getAlerts: () =>
     request<{

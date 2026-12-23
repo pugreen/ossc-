@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  Banknote,
   CalendarClock,
   CheckCircle2,
   Clock,
@@ -18,6 +19,7 @@ interface DashboardPageProps {
   onCreateProject: () => void;
   onGoToProjects: () => void;
   onGoToAlerts: () => void;
+  onGoToDisbursementAlerts: () => void;
   onGoToFiscalYears: () => void;
 }
 
@@ -27,6 +29,7 @@ export function DashboardPage({
   onCreateProject,
   onGoToProjects,
   onGoToAlerts,
+  onGoToDisbursementAlerts,
   onGoToFiscalYears,
 }: DashboardPageProps) {
   const fy = data.fiscal_year;
@@ -351,6 +354,65 @@ export function DashboardPage({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Right-side Quick Widget: แจ้งเตือนการเบิกเงิน (30 วันจากวันก่อหนี้) */}
+          {data.disbursement_alerts && (
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                  <Banknote className="w-3.5 h-3.5 text-teal-700" />
+                  แจ้งเตือนการเบิกเงิน (30 วันจากวันก่อหนี้)
+                </span>
+                <button
+                  type="button"
+                  onClick={onGoToDisbursementAlerts}
+                  className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                >
+                  ดูทั้งหมด ({data.disbursement_alerts.items.length})
+                </button>
+              </div>
+              {data.disbursement_alerts.items.length === 0 ? (
+                <p className="text-xs text-slate-400">ไม่มีรายการก่อหนี้/ยืมเงินค้างเบิกจ่าย</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {data.disbursement_alerts.items.slice(0, 3).map((item) => (
+                    <div
+                      key={item.transaction_id}
+                      onClick={onGoToDisbursementAlerts}
+                      className="rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-amber-50/50 hover:border-amber-200 px-3 py-2 cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-800 truncate">{item.description}</span>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            item.alert_level === 'overdue'
+                              ? 'bg-rose-100 text-rose-700'
+                              : item.alert_level === 'urgent'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {item.days_remaining < 0
+                            ? `เกิน ${Math.abs(item.days_remaining)} วัน`
+                            : `เหลือ ${item.days_remaining} วัน`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        <span className="truncate pr-2">ครบกำหนด {formatThaiDate(item.due_date)}</span>
+                        {item.is_unknown_amount ? (
+                          <span className="font-semibold text-violet-700 shrink-0">ยังไม่ทราบวงเงิน</span>
+                        ) : (
+                          <span className="font-semibold text-amber-800 shrink-0">
+                            {formatBaht(item.pending_amount)} ฿
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

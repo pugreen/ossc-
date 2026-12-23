@@ -157,13 +157,16 @@ function buildProjectSheet(project: ProjectDetail): XLSX.WorkSheet {
   };
 
   for (const tx of project.transactions) {
+    const committedCell: string | number = tx.is_unknown_amount
+      ? 'ยังไม่ทราบวงเงิน'
+      : round2(tx.committed_amount);
     if (hasSubs) {
       rows.push([
         tx.seq_no,
         tx.approval_doc || '',
         tx.description,
         tx.sub_allocation_name || '-',
-        round2(tx.committed_amount),
+        committedCell,
         tx.disbursement_doc || '',
         tx.month_label || formatThaiDateShort(tx.tx_date),
         round2(tx.disbursed_amount),
@@ -177,7 +180,7 @@ function buildProjectSheet(project: ProjectDetail): XLSX.WorkSheet {
         tx.seq_no,
         tx.approval_doc || '',
         tx.description,
-        round2(tx.committed_amount),
+        committedCell,
         tx.disbursement_doc || '',
         tx.month_label || formatThaiDateShort(tx.tx_date),
         round2(tx.disbursed_amount),

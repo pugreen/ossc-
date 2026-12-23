@@ -87,7 +87,10 @@ export function ProjectDetailPage({ projectId, onBack, onChanged, onNotify }: Pr
   };
 
   const handleDeleteTx = async (tx: Transaction) => {
-    if (!window.confirm(`ยืนยันลบรายการ "${tx.description}" (${formatBaht(tx.disbursed_amount || tx.committed_amount, true)})?`)) {
+    const amountText = tx.is_unknown_amount
+      ? 'ยังไม่ทราบวงเงิน'
+      : formatBaht(tx.disbursed_amount || tx.committed_amount, true);
+    if (!window.confirm(`ยืนยันลบรายการ "${tx.description}" (${amountText})?`)) {
       return;
     }
     const res = await api.deleteTransaction(tx.id);
@@ -502,6 +505,11 @@ export function ProjectDetailPage({ projectId, onBack, onChanged, onNotify }: Pr
                               ก่อหนี้/รอเบิกจ่าย
                             </span>
                           )}
+                          {tx.status === 'committed' && tx.commitment_date && (
+                            <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                              ก่อหนี้ {formatThaiDate(tx.commitment_date)}
+                            </span>
+                          )}
                           {tx.status === 'planned' && (
                             <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
                               ประมาณการ
@@ -522,7 +530,15 @@ export function ProjectDetailPage({ projectId, onBack, onChanged, onNotify }: Pr
                         </td>
                       )}
                       <td className="py-2.5 px-2 text-right tabular-nums text-slate-800 border-r border-slate-100 whitespace-nowrap">
-                        {tx.committed_amount > 0 ? formatBaht(tx.committed_amount) : '—'}
+                        {tx.is_unknown_amount ? (
+                          <span className="inline-flex items-center rounded-md bg-violet-100 border border-violet-200 px-2 py-0.5 text-[11px] font-semibold text-violet-800">
+                            ยังไม่ทราบวงเงิน
+                          </span>
+                        ) : tx.committed_amount > 0 ? (
+                          formatBaht(tx.committed_amount)
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="py-2.5 px-2 text-xs text-slate-700">{tx.disbursement_doc || '—'}</td>
                       <td className="py-2.5 px-2 text-center text-xs text-slate-600 whitespace-nowrap">

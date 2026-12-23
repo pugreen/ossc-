@@ -93,6 +93,8 @@ export function initSchema(): void {
       approval_doc TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL,
       committed_amount REAL NOT NULL DEFAULT 0,
+      is_unknown_amount INTEGER NOT NULL DEFAULT 0,
+      commitment_date TEXT NOT NULL DEFAULT '',
       disbursement_doc TEXT NOT NULL DEFAULT '',
       tx_date TEXT NOT NULL DEFAULT '',
       month_label TEXT NOT NULL DEFAULT '',
@@ -121,6 +123,24 @@ export function initSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_sub_project ON sub_allocations(project_id);
     CREATE INDEX IF NOT EXISTS idx_rev_project ON revision_logs(project_id);
   `);
+
+  // Safe idempotent migrations for existing SQLite databases
+  const txCols = db.prepare('PRAGMA table_info(transactions)').all() as { name: string }[];
+  const colNames = new Set(txCols.map((c) => c.name));
+  if (!colNames.has('is_unknown_amount')) {
+    db.exec('ALTER TABLE transactions ADD COLUMN is_unknown_amount INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!colNames.has('commitment_date')) {
+    db.exec("ALTER TABLE transactions ADD COLUMN commitment_date TEXT NOT NULL DEFAULT '';");
+    db.exec(`
+      UPDATE transactions
+      SET commitment_date = CASE
+        WHEN tx_date IS NOT NULL AND tx_date != '' THEN tx_date
+        ELSE substr(created_at, 1, 10)
+      END
+      WHERE status = 'committed' AND (commitment_date IS NULL OR commitment_date = '');
+    `);
+  }
 
   const defaults: [string, string][] = [
     ['alert_days_before_close', '30'],

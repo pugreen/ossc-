@@ -8,6 +8,9 @@ import {
 } from './excel.ts';
 import type {
   AlertLevel,
+  DisbursementAlertItem,
+  DisbursementAlertLevel,
+  DisbursementAlertsSummary,
   ExcelImportPreviewProject,
   FiscalYearSummary,
   Project,
@@ -260,6 +263,8 @@ function getProjectDetailById(id: number): ProjectDetail | null {
       approval_doc: String(t.approval_doc || ''),
       description: String(t.description),
       committed_amount: committed,
+      is_unknown_amount: Number(t.is_unknown_amount || 0) === 1,
+      commitment_date: String(t.commitment_date || ''),
       disbursement_doc: String(t.disbursement_doc || ''),
       tx_date: String(t.tx_date || ''),
       month_label: String(t.month_label || ''),
@@ -303,6 +308,101 @@ function getProjectDetailById(id: number): ProjectDetail | null {
     transactions,
     revision_logs,
     monthly_summary,
+  };
+}
+
+function getDisbursementAlerts(): DisbursementAlertsSummary {
+  const effectiveToday = getEffectiveToday();
+  const windowDays = 30;
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        t.*,
+        p.fiscal_year_be,
+        p.code AS project_code,
+        p.name AS project_name,
+        p.agency AS project_agency,
+        s.name AS sub_allocation_name
+      FROM transactions t
+      JOIN projects p ON p.id = t.project_id
+      LEFT JOIN sub_allocations s ON s.id = t.sub_allocation_id
+      WHERE t.status = 'committed' AND p.project_status = 'active'
+      ORDER BY t.id ASC
+    `
+    )
+    .all() as Record<string, unknown>[];
+
+  const items: DisbursementAlertItem[] = rows.map((r) => {
+    const rawDate =
+      String(r.commitment_date || '').trim() ||
+      String(r.tx_date || '').trim() ||
+      String(r.created_at || '').slice(0, 10) ||
+      effectiveToday;
+    const commitmentDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : effectiveToday;
+    const dueDate = addDays(commitmentDate, windowDays);
+    const daysElapsed = diffDays(commitmentDate, effectiveToday);
+    const daysRemaining = diffDays(effectiveToday, dueDate);
+    const isUnknown = Number(r.is_unknown_amount || 0) === 1;
+    const committedAmt = isUnknown ? 0 : round2(Number(r.committed_amount));
+    const disbursedAmt = round2(Number(r.disbursed_amount));
+    const pendingAmt = isUnknown ? 0 : round2(Math.max(0, committedAmt - disbursedAmt));
+
+    let alertLevel: DisbursementAlertLevel = 'tracking';
+    let alertMessage = '';
+    if (daysRemaining < 0) {
+      alertLevel = 'overdue';
+      alertMessage = `เกินกำหนด 30 วันแล้ว (เลยมา ${Math.abs(daysRemaining)} วัน)`;
+    } else if (daysRemaining === 0) {
+      alertLevel = 'urgent';
+      alertMessage = 'ครบกำหนด 30 วันในการเบิกเงินวันนี้!';
+    } else if (daysRemaining <= 7) {
+      alertLevel = 'urgent';
+      alertMessage = `ด่วน! เหลือ ${daysRemaining} วันจะครบ 30 วัน`;
+    } else if (daysRemaining <= 15) {
+      alertLevel = 'warning';
+      alertMessage = `ใกล้ครบกำหนด 30 วัน (เหลือ ${daysRemaining} วัน)`;
+    } else {
+      alertLevel = 'tracking';
+      alertMessage = `ก่อหนี้มาแล้ว ${Math.max(0, daysElapsed)} วัน (เหลืออีก ${daysRemaining} วัน)`;
+    }
+
+    return {
+      transaction_id: Number(r.id),
+      project_id: Number(r.project_id),
+      fiscal_year_be: Number(r.fiscal_year_be),
+      project_code: String(r.project_code || ''),
+      project_name: String(r.project_name || ''),
+      agency: String(r.project_agency || ''),
+      sub_allocation_name: r.sub_allocation_name ? String(r.sub_allocation_name) : null,
+      approval_doc: String(r.approval_doc || ''),
+      description: String(r.description || ''),
+      committed_amount: committedAmt,
+      disbursed_amount: disbursedAmt,
+      pending_amount: pendingAmt,
+      is_unknown_amount: isUnknown,
+      commitment_date: commitmentDate,
+      due_date: dueDate,
+      days_elapsed: daysElapsed,
+      days_remaining: daysRemaining,
+      alert_level: alertLevel,
+      alert_message: alertMessage,
+      notes: String(r.notes || ''),
+    };
+  });
+
+  items.sort((a, b) => a.days_remaining - b.days_remaining);
+
+  return {
+    effective_today: effectiveToday,
+    window_days: windowDays,
+    items,
+    overdue_count: items.filter((i) => i.alert_level === 'overdue').length,
+    urgent_count: items.filter((i) => i.alert_level === 'urgent').length,
+    warning_count: items.filter((i) => i.alert_level === 'warning').length,
+    tracking_count: items.filter((i) => i.alert_level === 'tracking').length,
+    unknown_amount_count: items.filter((i) => i.is_unknown_amount).length,
+    total_pending_amount: round2(items.reduce((s, i) => s + i.pending_amount, 0)),
   };
 }
 
@@ -479,7 +579,13 @@ router.get('/dashboard', (req, res) => {
       total_active_alerts: overdue.length + warning_1m.length,
       at_risk_budget: atRiskBudget,
     },
+    disbursement_alerts: getDisbursementAlerts(),
   });
+});
+
+// 30-day Disbursement Alerts from Commitments/Loans (ก่อหนี้ผูกพัน / ยืมเงิน)
+router.get('/disbursement-alerts', (_req, res) => {
+  res.json(getDisbursementAlerts());
 });
 
 // Alerts Center
@@ -971,13 +1077,28 @@ router.post('/projects/:id/transactions', (req, res) => {
     (db.prepare('SELECT COALESCE(MAX(seq_no), 0) as m FROM transactions WHERE project_id = ?').get(projectId) as { m: number }).m + 1;
 
   const status = (['disbursed', 'committed', 'planned'].includes(b.status) ? b.status : 'disbursed') as Transaction['status'];
-  const committed = round2(b.committed_amount ?? b.disbursed_amount ?? 0);
-  const disbursed = status === 'disbursed' ? round2(b.disbursed_amount ?? committed) : round2(b.disbursed_amount ?? 0);
+  const isUnknown = Boolean(b.is_unknown_amount) && status !== 'disbursed';
+  const committed = isUnknown ? 0 : round2(b.committed_amount ?? b.disbursed_amount ?? 0);
+  const disbursed = isUnknown
+    ? 0
+    : status === 'disbursed'
+      ? round2(b.disbursed_amount ?? committed)
+      : round2(b.disbursed_amount ?? 0);
 
   let monthLabel = String(b.month_label || '').trim();
   const txDate = String(b.tx_date || '').trim();
-  if (!monthLabel && /^\d{4}-\d{2}-\d{2}$/.test(txDate)) {
-    const [y, m] = txDate.split('-').map(Number);
+  const rawCommitDate = String(b.commitment_date || '').trim();
+  const commitmentDate =
+    rawCommitDate && /^\d{4}-\d{2}-\d{2}$/.test(rawCommitDate)
+      ? rawCommitDate
+      : status === 'committed'
+        ? /^\d{4}-\d{2}-\d{2}$/.test(txDate)
+          ? txDate
+          : getEffectiveToday()
+        : '';
+
+  if (!monthLabel && /^\d{4}-\d{2}-\d{2}$/.test(txDate || commitmentDate)) {
+    const [y, m] = (txDate || commitmentDate).split('-').map(Number);
     const shortMonths = ['', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
     monthLabel = `${shortMonths[m]} ${String(y + 543).slice(-2)}`;
   }
@@ -986,9 +1107,9 @@ router.post('/projects/:id/transactions', (req, res) => {
     `
     INSERT INTO transactions (
       project_id, sub_allocation_id, seq_no, approval_doc, description,
-      committed_amount, disbursement_doc, tx_date, month_label, disbursed_amount,
+      committed_amount, is_unknown_amount, commitment_date, disbursement_doc, tx_date, month_label, disbursed_amount,
       status, notes, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `
   ).run(
     projectId,
@@ -997,6 +1118,8 @@ router.post('/projects/:id/transactions', (req, res) => {
     String(b.approval_doc || '').trim(),
     String(b.description).trim(),
     committed,
+    isUnknown ? 1 : 0,
+    commitmentDate,
     String(b.disbursement_doc || '').trim(),
     txDate,
     monthLabel,
@@ -1021,13 +1144,31 @@ router.put('/transactions/:txId', (req, res) => {
   const now = new Date().toISOString();
 
   const status = ['disbursed', 'committed', 'planned'].includes(b.status) ? b.status : String(existing.status);
-  const committed = b.committed_amount !== undefined ? round2(b.committed_amount) : round2(Number(existing.committed_amount));
-  const disbursed = b.disbursed_amount !== undefined ? round2(b.disbursed_amount) : round2(Number(existing.disbursed_amount));
+  const isUnknown =
+    status === 'disbursed'
+      ? false
+      : b.is_unknown_amount !== undefined
+        ? Boolean(b.is_unknown_amount)
+        : Number(existing.is_unknown_amount || 0) === 1;
+  const committed = isUnknown
+    ? 0
+    : b.committed_amount !== undefined
+      ? round2(b.committed_amount)
+      : round2(Number(existing.committed_amount));
+  const disbursed = isUnknown
+    ? 0
+    : b.disbursed_amount !== undefined
+      ? round2(b.disbursed_amount)
+      : round2(Number(existing.disbursed_amount));
   const txDate = b.tx_date !== undefined ? String(b.tx_date).trim() : String(existing.tx_date || '');
+  const commitmentDate =
+    b.commitment_date !== undefined
+      ? String(b.commitment_date).trim()
+      : String(existing.commitment_date || '') || (status === 'committed' ? txDate || getEffectiveToday() : '');
 
   let monthLabel = b.month_label !== undefined ? String(b.month_label).trim() : String(existing.month_label || '');
-  if (!monthLabel && /^\d{4}-\d{2}-\d{2}$/.test(txDate)) {
-    const [y, m] = txDate.split('-').map(Number);
+  if (!monthLabel && /^\d{4}-\d{2}-\d{2}$/.test(txDate || commitmentDate)) {
+    const [y, m] = (txDate || commitmentDate).split('-').map(Number);
     const shortMonths = ['', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
     monthLabel = `${shortMonths[m]} ${String(y + 543).slice(-2)}`;
   }
@@ -1036,6 +1177,7 @@ router.put('/transactions/:txId', (req, res) => {
     `
     UPDATE transactions SET
       sub_allocation_id = ?, approval_doc = ?, description = ?, committed_amount = ?,
+      is_unknown_amount = ?, commitment_date = ?,
       disbursement_doc = ?, tx_date = ?, month_label = ?, disbursed_amount = ?,
       status = ?, notes = ?, updated_at = ?
     WHERE id = ?
@@ -1051,6 +1193,8 @@ router.put('/transactions/:txId', (req, res) => {
     b.approval_doc !== undefined ? String(b.approval_doc).trim() : String(existing.approval_doc || ''),
     b.description !== undefined ? String(b.description).trim() : String(existing.description),
     committed,
+    isUnknown ? 1 : 0,
+    commitmentDate,
     b.disbursement_doc !== undefined ? String(b.disbursement_doc).trim() : String(existing.disbursement_doc || ''),
     txDate,
     monthLabel,
@@ -1291,14 +1435,15 @@ router.post('/backup/restore', (req, res) => {
       const insTx = db.prepare(`
         INSERT INTO transactions (
           id, project_id, sub_allocation_id, seq_no, approval_doc, description,
-          committed_amount, disbursement_doc, tx_date, month_label, disbursed_amount,
+          committed_amount, is_unknown_amount, commitment_date, disbursement_doc, tx_date, month_label, disbursed_amount,
           status, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const t of b.transactions) {
         insTx.run(
           t.id, t.project_id, t.sub_allocation_id ?? null, t.seq_no || 1, t.approval_doc || '',
-          t.description, t.committed_amount || 0, t.disbursement_doc || '', t.tx_date || '',
+          t.description, t.committed_amount || 0, t.is_unknown_amount ? 1 : 0, t.commitment_date || '',
+          t.disbursement_doc || '', t.tx_date || '',
           t.month_label || '', t.disbursed_amount || 0, t.status || 'disbursed', t.notes || '',
           t.created_at || new Date().toISOString(), t.updated_at || new Date().toISOString()
         );
